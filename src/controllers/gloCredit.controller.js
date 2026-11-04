@@ -36,4 +36,12 @@ const adminListGloCredit = async (req, res) => {
   }
 };
 
-module.exports = { getGloCredit, repayGloCredit, adminGetGloCredit, adminListGloCredit };
+const adminFundingReport = async (req, res) => {
+  try {
+    res.json(await gloCredit.fundingReport(req.query));
+  } catch (error) {
+    res.status(400).json({ error: true, message: error.message });
+  }
+};
+
+module.exports = { getGloCredit, repayGloCredit, adminGetGloCredit, adminListGloCredit, adminFundingReport };

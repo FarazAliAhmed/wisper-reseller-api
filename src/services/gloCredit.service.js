@@ -3,6 +3,7 @@ const dataBalance = require("../models/dataBalance");
 const monnifyHistory = require("../models/monnifyHistory");
 const megaPurchaseHistory = require("../models/megaPurchaseHistory");
 const transaction = require("../models/transactionHistory");
+const paymentpointHistory = require("../models/paymentpointHistory");
 const postmark = require("postmark");
 
 /**
@@ -226,4 +227,68 @@ async function restoreAllRepaidGB() {
   }
 }
 
-module.exports = { getStatus, creditGB, repay, restoreRepaidGB, restoreAllRepaidGB, checkUsageAlert, listAll };
+// Funding report: each wallet funding with the GLO repayment and GB it bought back.
+// Dates are Nigeria days (YYYY-MM-DD, inclusive). user is a username or email; empty means all customers.
+const PAIR_WINDOW_MS = 10 * 60 * 1000;
+async function fundingReport({ user, from, to }) {
+  const day = /^\d{4}-\d{2}-\d{2}$/;
+  if (!day.test(from || "") || !day.test(to || "")) throw new Error("Pick a valid date range");
+  const start = new Date(`${from}T00:00:00+01:00`);
+  const end = new Date(new Date(`${to}T00:00:00+01:00`).getTime() + 86400e3);
+  if (!(end > start)) throw new Error("End date must be after start date");
+
+  let ids = null;
+  if (user) {
+    const u = String(user).trim().toLowerCase();
+    const acct = await Account.findOne({ $or: [{ username: u }, { email: u }] }).select("_id").lean();
+    if (!acct) throw new Error("Customer not found");
+    ids = [acct._id];
+  }
+  const who = (field, asString) => (ids ? { [field]: { $in: ids.map((id) => (asString ? String(id) : id)) } } : {});
+  const when = { createdAt: { $gte: start, $lt: end } };
+
+  const [pp, mon, mega] = await Promise.all([
+    paymentpointHistory.find({ ...who("business_id"), ...when, pay_type: "credit", payment_status: "successful", purpose: /^Funding/ }).lean(),
+    monnifyHistory.find({ ...who("business_id", true), ...when, $or: [{ pay_type: "credit", purpose: { $in: ["Funding - Monnify", "Funding - Admin"] } }, { purpose: "GLO Credit Repayment" }] }).lean(),
+    megaPurchaseHistory.find({ ...who("business_id", true), ...when, status: "success" }).lean(),
+  ]);
+
+  const events = [
+    ...pp.map((r) => ({ at: r.createdAt, id: String(r.business_id), kind: "fund", amount: Number(r.amount), source: r.purpose.replace("Funding - ", "") })),
+    ...mon.map((r) => r.purpose === "GLO Credit Repayment"
+      ? { at: r.createdAt, id: String(r.business_id), kind: "repay", amount: Number(r.amount) }
+      : { at: r.createdAt, id: String(r.business_id), kind: "fund", amount: Number(r.amount), source: r.purpose.replace("Funding - ", "") }),
+    ...mega.map((r) => ({ at: r.createdAt, id: String(r.business_id), kind: r.channel === "Repayment - GLO credit restored" ? "restore" : "gb", gb: Number(r.volume), network: r.network, source: r.channel })),
+  ].sort((a, b) => a.at - b.at);
+
+  // A repayment and its GB restore land seconds after the funding that paid for them, so join them onto that row
+  const rows = [];
+  const open = {};
+  for (const e of events) {
+    const last = open[e.id];
+    const near = last && e.at - last.last_at <= PAIR_WINDOW_MS;
+    if (e.kind === "fund") {
+      open[e.id] = { id: e.id, date: e.at, last_at: e.at, type: `Wallet funding (${e.source})`, funded: e.amount, repaid: 0, gb: 0 };
+      rows.push(open[e.id]);
+    } else if (e.kind === "gb") {
+      rows.push({ id: e.id, date: e.at, type: `${String(e.network || "").toUpperCase()} GB credited (${e.source})`, funded: 0, repaid: 0, gb: e.gb });
+    } else {
+      const row = near ? last : (open[e.id] = { id: e.id, date: e.at, type: "GLO repayment from wallet balance", funded: 0, repaid: 0, gb: 0 });
+      if (!near) rows.push(row);
+      if (e.kind === "repay") row.repaid += e.amount;
+      else row.gb += e.gb;
+      row.last_at = e.at;
+    }
+  }
+
+  const accts = await Account.find({ _id: { $in: [...new Set(rows.map((r) => r.id))] } }).select("username name email").lean();
+  const byId = Object.fromEntries(accts.map((a) => [String(a._id), a]));
+  const out = rows.reverse().map(({ id, date, type, funded, repaid, gb }) => ({
+    date, type, username: byId[id]?.username, name: byId[id]?.name?.trim(), email: byId[id]?.email,
+    funded: round2(funded), repaid: round2(repaid), gb: round2(gb),
+  }));
+  const sum = (k) => round2(out.reduce((t, r) => t + r[k], 0));
+  return { from, to, rows: out, totals: { funded: sum("funded"), repaid: sum("repaid"), gb: sum("gb") } };
+}
+
+module.exports = { getStatus, creditGB, repay, restoreRepaidGB, restoreAllRepaidGB, checkUsageAlert, listAll, fundingReport };
