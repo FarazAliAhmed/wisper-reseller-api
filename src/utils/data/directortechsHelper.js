@@ -1,6 +1,6 @@
 const axios = require("axios");
 
-const directortechs_token = process.env.DIRECTORTECHS_API_KEY;
+const directortechs_token = process.env.Director_api_key;
 const directortechs_base_url = process.env.DIRECTORTECHS_BASE_URL || "https://directortechs.com";
 
 /**
