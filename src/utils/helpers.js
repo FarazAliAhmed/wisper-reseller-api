@@ -50,6 +50,7 @@ const {
 } = require("./networkData");
 const { GsubzHelper, gsubz_mtn_size_map, gsubz_glo_size_map, gsubz_9mobile_size_map } = require("./data/gsubzHelper");
 const { CoolSubHelper, coolsub_glo_size_map } = require("./data/coolsubHelper");
+const { DirectorTechsHelper, directortechs_airtel_size_map } = require("./data/directortechsHelper");
 const { EgmsHelper, egms_glo_plan, glo_actual_gb } = require("./data/egmsHelper");
 const { wazobia_glo_size_map } = require("./mapping/wazobianet.mapping");
 const { default: fetch } = require("node-fetch");
@@ -423,6 +424,13 @@ exports.initiate_data_transfer = async (
         if (error)
           return { error: true, status: 400, message: "This data plan is currently not available" };
         return await ApiDataHelper.Superjara(plan_id, requestPayload.mobile_number, ref);
+      } else if (dataSwitch && dataSwitch.api == "directortechs") {
+        // DIRECTORTECHS AIRTEL CG
+        integName = "DIRECTORTECHS";
+        const { error, plan_id } = directortechs_airtel_size_map(size);
+        if (error)
+          return { error: true, status: 400, message: "This data plan is currently not available" };
+        return await DirectorTechsHelper.purchaseData(4, plan_id, requestPayload.mobile_number);
       } else if (dataSwitch && dataSwitch.api == "gsubz") {
         integName = "GSUBZ";
         const { error, plan_id, amount } = gsubz_glo_size_map(size);
